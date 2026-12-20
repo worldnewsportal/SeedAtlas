@@ -86,7 +86,7 @@
         "parallelWorkerTarget": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 16
+          "maximum": 20
         },
         "candidateBudget": {
           "type": "integer",
