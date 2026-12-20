@@ -38,12 +38,31 @@ jobs:
             queries/*.json) ;;
             *) echo "Query must be a JSON file inside queries/" >&2; exit 2 ;;
           esac
+          case "$QUERY_PATH" in
+            *..*) echo "Query path cannot contain .." >&2; exit 2 ;;
+          esac
           test -f "$QUERY_PATH"
-          cargo run --release --manifest-path engine/Cargo.toml -- validate "$QUERY_PATH"
-          SHARD_COUNT=$(python3 -c "import json;print(max(1,min(20,int(json.load(open('$QUERY_PATH'))['search']['parallelWorkerTarget']))))")
-          echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
-          echo "shards=$(python3 -c "import json;print(json.dumps(list(range(1,$SHARD_COUNT+1))))")" >> "$GITHUB_OUTPUT"
-          echo "query_path=$QUERY_PATH" >> "$GITHUB_OUTPUT"
+          cargo run --locked --release --manifest-path engine/Cargo.toml -- validate "$QUERY_PATH"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          raw = os.environ["QUERY_PATH"]
+          if not re.fullmatch(r"queries/[A-Za-z0-9._/-]+\.json", raw) or ".." in Path(raw).parts:
+              raise SystemExit("Query must be a JSON file directly inside queries/")
+          if not Path(raw).is_file():
+              raise SystemExit(f"Query file does not exist: {raw}")
+          manifest = json.loads(Path("seedatlas-shards.json").read_text())
+          count = int(manifest["actualShards"])
+          if count < 1:
+              raise SystemExit("The query produced no shards")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"shard_count={count}\n")
+              output.write("shards=" + json.dumps(list(range(1, count + 1))) + "\n")
+              output.write(f"query_path={raw}\n")
+          PY
 
   scan:
     name: Scan shard ${{ matrix.shard }}
@@ -89,7 +108,7 @@ jobs:
           SHARDS: ${{ needs.plan.outputs.shard_count }}
         run: |
           set -o pipefail
-          cargo run --release --manifest-path engine/Cargo.toml -- scan \
+          cargo run --locked --release --manifest-path engine/Cargo.toml -- scan \
             --query "$QUERY_PATH" \
             --resources .local/seedatlas-resources \
             --shard "$SHARD" \
@@ -124,21 +143,48 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob, json, os
+          query_path = os.environ["QUERY_PATH"]
+          with open(query_path) as f:
+              query = json.load(f)
+          expected_budget = int(query["search"]["candidateBudget"])
+          expected_shards = min(int(query["search"]["parallelWorkerTarget"]), expected_budget)
           reports = []
-          for path in sorted(glob.glob("shards/seedatlas-matches-shard-*.json")):
+          for path in glob.glob("shards/seedatlas-matches-shard-*.json"):
               with open(path) as f:
                   reports.append(json.load(f))
-          if not reports:
-              raise SystemExit("no shard reports found")
+          by_index = {int(report["shard"]["index"]): report for report in reports}
+          if len(by_index) != len(reports):
+              raise SystemExit("duplicate shard reports")
+          if sorted(by_index) != list(range(1, expected_shards + 1)):
+              raise SystemExit("missing or duplicate shard reports")
+          reports = [by_index[index] for index in sorted(by_index)]
+          if any(report.get("queryPath") != query_path for report in reports):
+              raise SystemExit("shard query path does not match the requested query")
+          if any(report.get("engine") != reports[0].get("engine") for report in reports):
+              raise SystemExit("shard engine metadata differs")
+          if any(report.get("query") != reports[0].get("query") for report in reports):
+              raise SystemExit("shard query snapshots differ")
+          if any(int(report["shard"]["total"]) != expected_shards for report in reports):
+              raise SystemExit("shard total does not match the query plan")
+          if any(int(report["matchCount"]) != len(report.get("matches", [])) for report in reports):
+              raise SystemExit("shard match count is inconsistent")
+          if sum(int(report["seedsScanned"]) for report in reports) != expected_budget:
+              raise SystemExit("scanned seed count does not match candidateBudget")
           first = reports[0]
-          matches = []
+          matches_by_seed = {}
           for report in reports:
-              matches.extend(report.get("matches", []))
+              for match in report.get("matches", []):
+                  seed = match["seed"]
+                  if seed in matches_by_seed:
+                      raise SystemExit(f"duplicate seed in shard reports: {seed}")
+                  matches_by_seed[seed] = match
+          matches = [matches_by_seed[seed] for seed in sorted(matches_by_seed, key=int)]
           merged = {
               "schemaVersion": 1,
               "project": "SeedAtlas",
               "engine": first.get("engine"),
               "queryPath": os.environ["QUERY_PATH"],
+              "query": first.get("query"),
               "shards": [{"index": r["shard"]["index"], "total": r["shard"]["total"],
                           "seedsScanned": r["seedsScanned"], "matchCount": r["matchCount"],
                           "wallSeconds": r["wallSeconds"]} for r in reports],
