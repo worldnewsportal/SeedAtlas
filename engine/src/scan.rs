@@ -8,7 +8,7 @@ use crate::{Query, Rule};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -31,10 +31,68 @@ pub(crate) const SUNRISE_REV: &str = "206002f75491e35945f17d62335632c81f4a8c73";
 
 const DEFAULT_THREADS: usize = 4;
 const PROGRESS_EVERY: usize = 250;
-/// At most this many biome sample rings around spawn per rule.
-const MAX_SAMPLE_RINGS: i32 = 128;
 /// Biome sampling heights: lowland and highland columns.
 const SAMPLE_HEIGHTS: [i32; 2] = [64, 112];
+
+#[derive(Debug)]
+struct StructureCatalog {
+    structures: BTreeSet<String>,
+    sets: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn read_structure_bundle(path: &Path) -> Result<BTreeMap<String, String>, Error> {
+    Ok(serde_json::from_str(&fs::read_to_string(path)?)?)
+}
+
+fn load_structure_catalog(resources: &Path) -> Result<StructureCatalog, Error> {
+    let worldgen = resources.join("worldgen");
+    let structures = read_structure_bundle(&worldgen.join("structures.json"))?;
+    let sets = read_structure_bundle(&worldgen.join("structure_sets.json"))?;
+    let structure_names = structures.keys().cloned().collect::<BTreeSet<_>>();
+    let mut resolved_sets = BTreeMap::new();
+    for (set_name, raw) in sets {
+        let definition: Value = serde_json::from_str(&raw)?;
+        let entries = definition["structures"]
+            .as_array()
+            .ok_or_else(|| format!("structure set {set_name} has no structures array"))?;
+        let members = entries
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .as_str()
+                    .or_else(|| entry.get("structure").and_then(Value::as_str))
+            })
+            .filter(|name| structure_names.contains(*name))
+            .map(str::to_owned)
+            .collect();
+        resolved_sets.insert(set_name, members);
+    }
+    Ok(StructureCatalog {
+        structures: structure_names,
+        sets: resolved_sets,
+    })
+}
+
+impl StructureCatalog {
+    fn resolve(&self, rule_name: &str) -> Vec<String> {
+        let name = normalize_structure_name(rule_name);
+        let mut names = BTreeSet::new();
+        if self.structures.contains(&name) {
+            names.insert(name.clone());
+        }
+        if let Some(members) = self.sets.get(&name) {
+            names.extend(members.iter().cloned());
+        }
+        let prefix = format!("{name}_");
+        names.extend(
+            self.structures
+                .iter()
+                .filter(|candidate| candidate.starts_with(&prefix))
+                .cloned(),
+        );
+        names.into_iter().collect()
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Resources
@@ -76,8 +134,7 @@ fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
 
 fn load_generator_data(resources: &Path) -> Result<Arc<GeneratorData>, Error> {
     let registry = registry(resources)?;
-    let data = GeneratorData::load(&resources.join("worldgen"), registry)?;
-    Ok(Arc::new(data))
+    GeneratorData::load(&resources.join("worldgen"), registry).map_err(Into::into)
 }
 
 // ---------------------------------------------------------------------------
@@ -94,6 +151,15 @@ fn normalize_name(name: &str) -> String {
     }
 }
 
+fn normalize_structure_name(name: &str) -> String {
+    match normalize_name(name).as_str() {
+        "minecraft:woodland_mansion" => "minecraft:mansion".into(),
+        "minecraft:ocean_monument" => "minecraft:monument".into(),
+        "minecraft:nether_fortress" => "minecraft:fortress".into(),
+        _ => normalize_name(name),
+    }
+}
+
 /// A structure rule such as `minecraft:village` must match starts the game
 /// actually names (`minecraft:village`), and grouped names such as
 /// `minecraft:ocean_ruin` must match both variants.
@@ -104,8 +170,8 @@ fn structure_matches(start_name: &str, rule_name: &str) -> bool {
 }
 
 fn distance_blocks(ax: i32, az: i32, bx: i32, bz: i32) -> u32 {
-    let dx = f64::from(ax - bx);
-    let dz = f64::from(az - bz);
+    let dx = f64::from(ax) - f64::from(bx);
+    let dz = f64::from(az) - f64::from(bz);
     (dx * dx + dz * dz).sqrt().round() as u32
 }
 
@@ -128,6 +194,7 @@ struct RuleEvidence {
     #[serde(rename = "type")]
     kind: String,
     name: String,
+    dimension: String,
     matched: bool,
     found: Vec<Found>,
 }
@@ -144,31 +211,37 @@ struct SeedMatch {
 /// `findNearestMapStructure` spiral the game and `/locate` use.
 fn count_structure(
     worker: &mut GeneratorWorker,
+    catalog: &StructureCatalog,
     rule: &Rule,
     spawn: [i32; 2],
 ) -> Result<(u32, Vec<Found>), Error> {
-    let name = normalize_name(&rule.name);
-    let radius_chunks: i32 = ((rule.max_distance_blocks as i32 / 16) + 1).clamp(8, 128);
-    let names = [name.clone()];
-    let mut skipped: HashSet<(i32, i32)> = HashSet::new();
+    let names = catalog.resolve(&rule.name);
+    if names.is_empty() {
+        return Err(format!("unknown structure or structure set {}", rule.name).into());
+    }
+    let radius_chunks =
+        (u64::from(rule.max_distance_blocks).div_ceil(16) + 1).min(i32::MAX as u64) as i32;
+    let mut skipped: HashSet<(String, i32, i32)> = HashSet::new();
     let mut found = Vec::new();
-    while (found.len() as u32) < rule.min_count.max(1) {
+    while found.len() < rule.min_count as usize {
         let hit = worker.locate_skipping(
             &names,
             [spawn[0], 0, spawn[1]],
             radius_chunks,
-            &|_start: &str, pos: sunrise_core::position::ChunkPos| {
-                skipped.contains(&(pos.x, pos.z))
+            &|start: &str, pos: sunrise_core::position::ChunkPos| {
+                skipped.contains(&(start.to_owned(), pos.x, pos.z))
             },
         );
         let Some((start_name, pos)) = hit else { break };
-        skipped.insert((pos[0] >> 4, pos[2] >> 4));
-        if !structure_matches(&start_name, &name) {
+        skipped.insert((start_name.clone(), pos[0] >> 4, pos[2] >> 4));
+        if !names
+            .iter()
+            .any(|name| structure_matches(&start_name, name))
+        {
             continue;
         }
         let distance = distance_blocks(spawn[0], spawn[1], pos[0], pos[2]);
         if distance > rule.max_distance_blocks {
-            // locate walks outward: the nearest start is already too far.
             break;
         }
         found.push(Found {
@@ -199,14 +272,16 @@ fn count_biome(
         Some(s) if s >= 8 => s as i32,
         _ => (radius / 100).clamp(64, 320),
     };
-    let rings = (radius / step).clamp(1, MAX_SAMPLE_RINGS);
-    let heights: Vec<i32> = {
-        let set: HashSet<i32> = SAMPLE_HEIGHTS
-            .iter()
-            .map(|y| (*y).clamp(min_y, max_y))
-            .collect();
-        set.into_iter().collect()
-    };
+    let rings = radius / step;
+    if rings > crate::MAX_BIOME_SAMPLE_RINGS as i32 {
+        return Err("biome sample grid exceeds the configured ring limit".into());
+    }
+    let heights: Vec<i32> = SAMPLE_HEIGHTS
+        .iter()
+        .map(|y| (*y).clamp(min_y, max_y))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let mut quarts: Vec<[i32; 3]> = Vec::new();
     for dz in -rings..=rings {
         for dx in -rings..=rings {
@@ -215,6 +290,9 @@ fn count_biome(
             }
             let x = spawn[0].wrapping_add(dx * step);
             let z = spawn[1].wrapping_add(dz * step);
+            if distance_blocks(spawn[0], spawn[1], x, z) > radius as u32 {
+                continue;
+            }
             for &y in &heights {
                 quarts.push([x >> 2, y >> 2, z >> 2]);
             }
@@ -241,24 +319,66 @@ fn count_biome(
     Ok((count, found))
 }
 
-fn evaluate_rule(
-    worker: &mut GeneratorWorker,
-    rule: &Rule,
+struct EvaluationContext<'a> {
+    data: &'a Arc<GeneratorData>,
+    catalog: &'a StructureCatalog,
+    seed: i64,
     spawn: [i32; 2],
+    sample_step: Option<u32>,
+}
+
+fn evaluate_rule_in_worker(
+    worker: &mut GeneratorWorker,
+    context: &EvaluationContext<'_>,
+    rule: &Rule,
     min_y: i32,
     max_y: i32,
-    sample_step: Option<u32>,
 ) -> Result<(u32, Vec<Found>), Error> {
     match rule.kind.as_str() {
-        "structure" => count_structure(worker, rule, spawn),
-        "biome" => count_biome(worker, rule, spawn, min_y, max_y, sample_step),
+        "structure" => count_structure(worker, context.catalog, rule, context.spawn),
+        "biome" => count_biome(
+            worker,
+            rule,
+            context.spawn,
+            min_y,
+            max_y,
+            context.sample_step,
+        ),
         other => Err(format!("unsupported rule type {other}").into()),
     }
+}
+
+fn evaluate_rule(
+    context: &EvaluationContext<'_>,
+    worker: &mut GeneratorWorker,
+    rule: &Rule,
+    min_y: i32,
+    max_y: i32,
+) -> Result<(u32, Vec<Found>), Error> {
+    if rule.dimension == "minecraft:overworld" {
+        return evaluate_rule_in_worker(worker, context, rule, min_y, max_y);
+    }
+    let dimension_generator = OverworldGenerator::for_dimension(
+        context.data.clone(),
+        context.seed,
+        "minecraft:normal",
+        &rule.dimension,
+    )?;
+    let mut dimension_worker = dimension_generator.worker();
+    let (dimension_min_y, dimension_max_y) = dimension_generator.level();
+    evaluate_rule_in_worker(
+        &mut dimension_worker,
+        context,
+        rule,
+        dimension_min_y,
+        dimension_max_y,
+    )
 }
 
 /// Real per-seed evaluation: spawn, then excludes, then includes.
 fn evaluate(
     data: &Arc<GeneratorData>,
+    catalog: &StructureCatalog,
     query: &Query,
     seed: i64,
     sample_step: Option<u32>,
@@ -278,18 +398,26 @@ fn evaluate(
     }
     let mut worker = generator.worker();
     let (min_y, max_y) = generator.level();
+    let context = EvaluationContext {
+        data,
+        catalog,
+        seed,
+        spawn,
+        sample_step,
+    };
     for rule in query.rules.iter().filter(|r| r.mode == "exclude") {
-        let (count, _) = evaluate_rule(&mut worker, rule, spawn, min_y, max_y, sample_step)?;
-        if count > 0 {
+        let (count, _) = evaluate_rule(&context, &mut worker, rule, min_y, max_y)?;
+        if count >= rule.min_count {
             return Ok(None);
         }
     }
     let mut evidence = Vec::new();
     for rule in query.rules.iter().filter(|r| r.mode == "include") {
-        let (count, found) = evaluate_rule(&mut worker, rule, spawn, min_y, max_y, sample_step)?;
+        let (count, found) = evaluate_rule(&context, &mut worker, rule, min_y, max_y)?;
         evidence.push(RuleEvidence {
             kind: rule.kind.clone(),
             name: rule.name.clone(),
+            dimension: rule.dimension.clone(),
             matched: count >= rule.min_count,
             found,
         });
@@ -344,6 +472,7 @@ struct EngineInfo {
     version: String,
     sunrise_rev: &'static str,
     data_version: i32,
+    world_preset: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -359,6 +488,7 @@ struct ShardReport {
     project: &'static str,
     engine: EngineInfo,
     query_path: String,
+    query: Query,
     shard: ShardId,
     seeds_scanned: u64,
     match_count: usize,
@@ -401,11 +531,17 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let query: Query =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid query JSON: {e}"))?;
     crate::validate(&query)?;
-    if shards < 1 || shards > 20 {
+    if query.status != "seed-search" {
+        return Err("scan requires status seed-search".into());
+    }
+    if !(1..=20).contains(&shards) {
         return Err("shards must be between 1 and 20".into());
     }
     if shard < 1 || shard > shards {
         return Err(format!("shard must be between 1 and {shards}"));
+    }
+    if shards > query.search.candidate_budget {
+        return Err("shards cannot exceed candidateBudget; empty shards are not allowed".into());
     }
     let sample_step = (query.search.biome_sample_step_blocks > 0)
         .then_some(query.search.biome_sample_step_blocks);
@@ -416,14 +552,25 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     );
     println!(
         "Engine: Sunrise {} (Minecraft {} {}), pin calibrated against the official server resources.",
-        SUNRISE_REV,
-        query.engine.edition,
-        query.engine.version
+        SUNRISE_REV, query.engine.edition, query.engine.version
     );
     let started = Instant::now();
+    let catalog = load_structure_catalog(Path::new(&resources))
+        .map_err(|e| format!("Cannot load structure registry from {resources}: {e}"))?;
+    for (index, rule) in query.rules.iter().enumerate() {
+        if rule.kind == "structure" && catalog.resolve(&rule.name).is_empty() {
+            return Err(format!(
+                "rules[{index}].name {} is not present in the prepared structure registry",
+                rule.name
+            ));
+        }
+    }
     let data = load_generator_data(Path::new(&resources))
         .map_err(|e| format!("Cannot load prepared resources from {resources}: {e}"))?;
-    println!("Loaded Sunrise generator resources in {:.2?}", started.elapsed());
+    println!(
+        "Loaded Sunrise generator resources in {:.2?}",
+        started.elapsed()
+    );
 
     let seeds = shard_seeds(&query, shard, shards);
     let total = seeds.len();
@@ -438,6 +585,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let next = AtomicUsize::new(0);
     let scanned = AtomicUsize::new(0);
     let matches: Mutex<Vec<(usize, SeedMatch)>> = Mutex::new(Vec::new());
+    let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let scan_started = Instant::now();
     std::thread::scope(|scope| {
         for _ in 0..threads {
@@ -448,13 +596,17 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                         break;
                     }
                     let seed = seeds[index];
-                    match evaluate(&data, &query, seed, sample_step) {
+                    match evaluate(&data, &catalog, &query, seed, sample_step) {
                         Ok(Some(m)) => matches.lock().unwrap().push((index, m)),
                         Ok(None) => {}
-                        Err(error) => eprintln!("seed {seed} evaluation failed: {error}"),
+                        Err(error) => {
+                            let message = format!("seed {seed} evaluation failed: {error}");
+                            eprintln!("{message}");
+                            errors.lock().unwrap().push(message);
+                        }
                     }
                     let done = scanned.fetch_add(1, Ordering::Relaxed) + 1;
-                    if done % PROGRESS_EVERY == 0 || done == total {
+                    if done.is_multiple_of(PROGRESS_EVERY) || done == total {
                         let per_second =
                             done as f64 / scan_started.elapsed().as_secs_f64().max(1e-9);
                         println!(
@@ -467,6 +619,14 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         }
     });
 
+    let errors = errors.into_inner().unwrap();
+    if !errors.is_empty() {
+        return Err(format!(
+            "{} seed evaluation(s) failed; first error: {}",
+            errors.len(),
+            errors[0]
+        ));
+    }
     let mut results = matches.into_inner().unwrap();
     results.sort_by_key(|(index, _)| *index);
     let matches: Vec<SeedMatch> = results.into_iter().map(|(_, m)| m).collect();
@@ -478,8 +638,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             version: query.engine.version.clone(),
             sunrise_rev: SUNRISE_REV,
             data_version: DATA_VERSION,
+            world_preset: "minecraft:normal",
         },
         query_path: query_path.clone(),
+        query: query.clone(),
         shard: ShardId {
             index: shard,
             total: shards,
@@ -491,8 +653,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         biome_sampling: "quart grid at heights 64 and 112; spacing radius/100 clamped to 64..320 blocks unless biomeSampleStepBlocks is set",
         matches,
     };
-    fs::write(&out, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("Cannot write {out:?}: {e}"))?;
+    fs::write(
+        &out,
+        serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Cannot write {out:?}: {e}"))?;
     println!(
         "Done: {} seed(s) scanned, {} match(es), {:.2?}; report written to {}.",
         report.seeds_scanned,
@@ -532,6 +697,7 @@ mod tests {
                 kind: "biome".into(),
                 name: "minecraft:cherry_grove".into(),
                 mode: "include".into(),
+                dimension: "minecraft:overworld".into(),
                 max_distance_blocks: 2500,
                 min_count: 1,
             }],
@@ -587,6 +753,106 @@ mod tests {
             normalize_name("minecraft:ancient_city"),
             "minecraft:ancient_city"
         );
-        assert_eq!(normalize_name("woodland-mansion"), "minecraft:woodland_mansion");
+        assert_eq!(
+            normalize_name("woodland-mansion"),
+            "minecraft:woodland_mansion"
+        );
+        assert_eq!(
+            normalize_structure_name("Woodland Mansion"),
+            "minecraft:mansion"
+        );
+    }
+
+    #[test]
+    fn structure_catalog_resolves_groups_and_aliases() {
+        let structures = [
+            "minecraft:village_plains",
+            "minecraft:village_desert",
+            "minecraft:mansion",
+            "minecraft:ocean_ruin_cold",
+            "minecraft:ocean_ruin_warm",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let village_members = ["minecraft:village_plains", "minecraft:village_desert"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let catalog = StructureCatalog {
+            structures,
+            sets: BTreeMap::from([("minecraft:villages".to_owned(), village_members)]),
+        };
+        let village = catalog.resolve("Village");
+        assert!(village.contains(&"minecraft:village_plains".to_owned()));
+        assert!(village.contains(&"minecraft:village_desert".to_owned()));
+        assert!(
+            catalog
+                .resolve("minecraft:villages")
+                .contains(&"minecraft:village_plains".to_owned())
+        );
+        assert_eq!(
+            catalog.resolve("Woodland Mansion"),
+            vec!["minecraft:mansion".to_owned()]
+        );
+        assert!(catalog.resolve("minecraft:not_real").is_empty());
+    }
+
+    #[test]
+    fn validation_rejects_inconsistent_search_parameters() {
+        let mut invalid_step = query("50000", "10000000", 50_000);
+        invalid_step.search.biome_sample_step_blocks = 7;
+        assert!(crate::validate(&invalid_step).is_err());
+
+        let mut invalid_budget = query("50000", "50001", 50_000);
+        assert!(crate::validate(&invalid_budget).is_err());
+        invalid_budget.search.seed_range.to = "10000000".into();
+        invalid_budget.status = "not-a-status".into();
+        assert!(crate::validate(&invalid_budget).is_err());
+
+        let mut invalid_dimension = query("50000", "10000000", 50_000);
+        invalid_dimension.rules[0].dimension = "minecraft:unknown".into();
+        assert!(crate::validate(&invalid_dimension).is_err());
+    }
+
+    #[test]
+    fn validation_rejects_an_unbounded_biome_sample_grid() {
+        let mut q = query("50000", "10000000", 50_000);
+        q.search.biome_sample_step_blocks = 8;
+        q.rules[0].max_distance_blocks = 30_000;
+        assert!(crate::validate(&q).is_err());
+    }
+
+    #[test]
+    fn deserialization_rejects_unknown_fields() {
+        let mut value = serde_json::to_value(query("50000", "10000000", 50_000)).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("unexpected".into(), true.into());
+        assert!(serde_json::from_value::<Query>(value).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires prepared Sunrise 26.3 resources"]
+    fn real_sunrise_seed_evaluation_smoke() {
+        let resources = PathBuf::from(
+            std::env::var_os("SEEDATLAS_TEST_RESOURCES")
+                .expect("SEEDATLAS_TEST_RESOURCES must point to prepared resources"),
+        );
+        let catalog = load_structure_catalog(&resources).unwrap();
+        let data = load_generator_data(&resources).unwrap();
+        let mut q = query("50000", "10000000", 50_000);
+        for (kind, name, dimension) in [
+            ("structure", "minecraft:village", "minecraft:overworld"),
+            ("structure", "minecraft:fortress", "minecraft:the_nether"),
+            ("biome", "minecraft:plains", "minecraft:overworld"),
+        ] {
+            q.rules[0].kind = kind.into();
+            q.rules[0].name = name.into();
+            q.rules[0].dimension = dimension.into();
+            q.rules[0].max_distance_blocks = 0;
+            evaluate(&data, &catalog, &q, 50_000, None).unwrap();
+        }
     }
 }

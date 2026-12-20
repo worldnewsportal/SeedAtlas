@@ -76,7 +76,7 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 30000,
-          "description": "When above 0, reject seeds whose real world spawn lies farther than this from the world origin."
+          "description": "When above 0, reject seeds whose real Overworld spawn lies farther than this from the world origin. Rule dimensions do not change this reference point."
         },
         "logic": {
           "enum": [
@@ -94,12 +94,19 @@
           "type": "integer",
           "minimum": 50000,
           "maximum": 10000000,
-          "description": "Exact number of candidate seeds the search inspects, starting at seedRange.from, split across the scan shards."
+          "description": "Exact number of candidate seeds the search inspects, starting at seedRange.from, split across the scan shards. seedRange must contain at least this many seeds."
         },
         "biomeSampleStepBlocks": {
           "type": "integer",
-          "minimum": 8,
-          "maximum": 4096,
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "minimum": 8,
+              "maximum": 4096
+            }
+          ],
           "description": "Optional fixed spacing in blocks between biome sample columns. 0 or omitted picks an adaptive spacing from each rule's distance."
         }
       }
@@ -135,6 +142,15 @@
               "exclude"
             ]
           },
+          "dimension": {
+            "enum": [
+              "minecraft:overworld",
+              "minecraft:the_nether",
+              "minecraft:the_end"
+            ],
+            "default": "minecraft:overworld",
+            "description": "Dimension evaluated by this rule. Omitted rules use the Overworld. Spawn distance is always measured from the Overworld spawn."
+          },
           "maxDistanceBlocks": {
             "type": "integer",
             "minimum": 0,
@@ -142,7 +158,8 @@
           },
           "minCount": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "description": "Match threshold. Include rules require at least this count; exclude rules reject the seed when the count reaches it."
           }
         }
       }

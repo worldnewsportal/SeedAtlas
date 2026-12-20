@@ -22,6 +22,7 @@
       "type": "biome",
       "name": "minecraft:cherry_grove",
       "mode": "include",
+      "dimension": "minecraft:overworld",
       "maxDistanceBlocks": 2500,
       "minCount": 1
     },
@@ -29,6 +30,7 @@
       "type": "structure",
       "name": "minecraft:village",
       "mode": "include",
+      "dimension": "minecraft:overworld",
       "maxDistanceBlocks": 1500,
       "minCount": 1
     }

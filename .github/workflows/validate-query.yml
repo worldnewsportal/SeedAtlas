@@ -23,8 +23,11 @@ jobs:
             queries/*.json) ;;
             *) echo "Query must be a JSON file inside queries/" >&2; exit 2 ;;
           esac
+          case "$QUERY_PATH" in
+            *..*) echo "Query path cannot contain .." >&2; exit 2 ;;
+          esac
           test -f "$QUERY_PATH"
-          cargo run --release --manifest-path engine/Cargo.toml -- validate "$QUERY_PATH"
+          cargo run --locked --release --manifest-path engine/Cargo.toml -- validate "$QUERY_PATH"
       - name: Upload partition manifest
         uses: actions/upload-artifact@v4
         with:

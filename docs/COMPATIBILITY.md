@@ -19,7 +19,7 @@ These are strong compatibility results, but **not proof of universal, block-for-
 ## SeedAtlas policy
 
 - Pin the exact Sunrise commit and Minecraft version used by each scan.
-- Record dimension, world preset, enabled data packs and relevant generator settings in the query fingerprint.
+- Record the fixed world preset (`minecraft:normal`) and each rule's `dimension` in the query snapshot stored with every result; omitted dimensions mean `minecraft:overworld`. The scanner currently uses the official bundled resources, not arbitrary data packs.
 - Label a candidate `Sunrise 26.3 generated` only after the Sunrise engine actually generated and evaluated it.
 - Label biome/structure claims only for the tested coordinate range and the relevant engine tests.
 - Never label all blocks as universally identical to Java unless a corresponding differential test proves that scope.
