@@ -80,7 +80,7 @@ fn validate(q: &Query) -> Result<(i64, i64, usize), String> {
 }
 fn partition(from: i64, to: i64, requested: usize) -> Vec<Shard> {
     let total = (to as i128) - (from as i128) + 1;
-    let count = requested.min(total as usize);
+    let count = if total < requested as i128 { total as usize } else { requested };
     (0..count).map(|i| {
         let start = (from as i128) + total * (i as i128) / (count as i128);
         let end = (from as i128) + total * ((i + 1) as i128) / (count as i128) - 1;
