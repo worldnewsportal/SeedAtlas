@@ -1,36 +1,38 @@
-# SeedAtlas engine milestones
+# SeedAtlas engine roadmap
 
-## Phase 2 — deterministic query validation and worker partitioning
+## Milestone 1 — actual engine calibration
 
-Delivered in this commit:
-- A strict query schema for edition/version/range/filters.
-- A Rust CLI that validates exported query JSON.
-- Signed 64-bit seed parsing without JavaScript-number precision loss.
-- Overflow-safe partitioning across 1–16 non-empty worker shards, including the entire signed 64-bit seed space.
-- Unit tests for full-range coverage and tiny ranges.
+- Pin Sunrise source commit and Minecraft 26.3.
+- Prepare the pinned server-side world-generation resources using Sunrise's `sunrise-prepare`.
+- Build Sunrise's real `sunrise-world` chunk-generation benchmark.
+- Generate chunks on GitHub-hosted runners and archive measured chunks/second and stage timings.
+- Keep this separate from seed-search throughput.
 
-This phase does **not** execute world generation or claim seed matches. It creates the validated, reproducible job boundary needed by the generator.
+## Milestone 2 — candidate scanning
 
-## Phase 3 — Java 26.3 reference generation
-- Integrate a pinned Java 26.3 worldgen adapter.
-- Evaluate biome and structure rules against the real generator.
-- Store a query fingerprint, exact engine build, data-pack hashes and candidate evidence.
-- Add known-seed regression fixtures and compare generated chunks against vanilla.
+- Use Sunrise's public world-generation APIs directly, not a synthetic or unrelated generator.
+- Add biome sampling and structure-start extraction with exact versioned registry/resource data.
+- Test against Sunrise's own parity fixtures and known vanilla outputs.
+- Define precisely what "within distance of spawn" means and how biome area/count is measured.
 
-Candidate reference: `chunker-worldgen` 0.2.1, which documents Java 26.3 support and differential checks. It is a separate project and is not the Rust Edition engine.
+## Milestone 3 — resumable distributed search
 
-## Phase 4 — Rust Edition differential verification
-- Pin the exact Rust Edition commit and its matching Java target.
-- Run the project's own worldgen parity harnesses.
-- Export comparable chunks from both engines for the same seed/settings/coordinates.
-- Compare biome IDs, block states, structure starts and pieces; report mismatches by coordinate.
-- Only certify the tested scope. Never infer complete equivalence from partial parity.
+- Partition inclusive signed 64-bit seed intervals without gaps or overlaps.
+- Use bounded batches, with checkpoints persisted as workflow artifacts.
+- Retry failed shards idempotently; merge and de-duplicate results deterministically.
+- Support cancellation and restart from the last completed checkpoint.
+- Enforce a maximum runner matrix and avoid unbounded workflow fan-out.
 
-## Phase 5 — real map and search jobs
-- Generate map tiles from verified world data.
-- Run shard jobs in parallel and persist checkpoints/results as workflow artifacts.
-- Reassemble, deduplicate and re-verify candidates.
-- Keep the UI read-only for results; no private token in GitHub Pages.
+## Milestone 4 — real map and result verification
 
-## Security and resource limits
-GitHub Actions is the worker host, not a permanent backend. Public static pages cannot safely store a private PAT. Dispatch is currently a manual GitHub Actions operation. Runner parallelism and minutes are subject to GitHub plan/repository quotas; no throughput guarantee is made before benchmarking.
+- Generate map data from actual chunk/biome/structure output.
+- Export verified seeds to CSV and JSON with generator commit and query fingerprint.
+- Keep terrain/biome/structure parity labels separate from decoration-sensitive full-block parity.
+
+## Capacity rule
+
+Do not promise a 10-million-seed runtime from chunks/second. Measure candidates/second for the actual candidate scanner, then estimate:
+
+`estimated_seconds = requested_seed_count / measured_candidates_per_second / effective_parallelism`
+
+Also account for resource preparation, startup, queue time, artifact upload, failed shards and the six-hour per-job ceiling.
