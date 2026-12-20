@@ -1,0 +1,81 @@
+name: SeedAtlas · Sunrise world-generation benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Signed 64-bit Minecraft seed
+        required: true
+        default: "12345"
+        type: string
+      chunks_per_side:
+        description: Chunks per side (N × N actual generated chunks)
+        required: true
+        default: 16
+        type: number
+      threads:
+        description: Worker threads inside this runner (1–4)
+        required: true
+        default: 4
+        type: number
+permissions:
+  contents: read
+concurrency:
+  group: seedatlas-sunrise-benchmark
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout SeedAtlas
+        uses: actions/checkout@v4
+      - name: Checkout pinned Sunrise engine
+        uses: actions/checkout@v4
+        with:
+          repository: sunrise-org/sunrise
+          ref: 206002f75491e35945f17d62335632c81f4a8c73
+          path: .deps/sunrise
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install Java 25 for Sunrise resource preparation
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Validate benchmark inputs
+        env:
+          SEED: ${{ inputs.seed }}
+          SIZE: ${{ inputs.chunks_per_side }}
+          THREADS: ${{ inputs.threads }}
+        run: |
+          python3 - <<'PY'
+          import os
+          seed = int(os.environ["SEED"])
+          size = int(os.environ["SIZE"])
+          threads = int(os.environ["THREADS"])
+          if not -(1 << 63) <= seed < (1 << 63):
+              raise SystemExit("seed must be a signed 64-bit integer")
+          if not 4 <= size <= 32:
+              raise SystemExit("chunks_per_side must be between 4 and 32")
+          if not 1 <= threads <= 4:
+              raise SystemExit("threads must be between 1 and 4")
+          PY
+      - name: Prepare official Minecraft 26.3 server resources
+        working-directory: .deps/sunrise
+        run: |
+          cargo run --locked --release -p sunrise-prepare -- --server --root "$PWD" --output "$PWD/.local/seedatlas-resources"
+      - name: Build and run real Sunrise chunk generation
+        working-directory: .deps/sunrise
+        env:
+          SEED: ${{ inputs.seed }}
+          SIZE: ${{ inputs.chunks_per_side }}
+          THREADS: ${{ inputs.threads }}
+        run: |
+          set -o pipefail
+          cargo run --locked --release -p sunrise-world --example chunkgen_bench -- "$PWD/.local/seedatlas-resources" --seed "$SEED" --size "$SIZE" --threads "$THREADS" --json --no-map --no-decorate 2>&1 | tee "$GITHUB_WORKSPACE/seedatlas-sunrise-benchmark.log"
+      - name: Upload benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: seedatlas-sunrise-benchmark
+          path: seedatlas-sunrise-benchmark.log
+          retention-days: 30
