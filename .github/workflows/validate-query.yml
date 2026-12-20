@@ -1,0 +1,26 @@
+name: Validate SeedAtlas query and partition seed range
+on:
+  workflow_dispatch:
+    inputs:
+      query_path:
+        description: Repository path to an exported SeedAtlas JSON query
+        required: true
+        default: queries/example.json
+permissions:
+  contents: read
+  actions: read
+jobs:
+  validate-and-partition:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate query and build worker shards
+        run: cargo run --release --manifest-path engine/Cargo.toml -- validate "${{ inputs.query_path }}"
+      - name: Upload partition manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: seedatlas-shard-manifest
+          path: seedatlas-shards.json
+          if-no-files-found: error
+          retention-days: 14
