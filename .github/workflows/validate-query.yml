@@ -16,7 +16,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Validate query and build worker shards
-        run: cargo run --release --manifest-path engine/Cargo.toml -- validate "${{ inputs.query_path }}"
+        env:
+          QUERY_PATH: ${{ inputs.query_path }}
+        run: |
+          case "$QUERY_PATH" in
+            queries/*.json) ;;
+            *) echo "Query must be a JSON file inside queries/" >&2; exit 2 ;;
+          esac
+          test -f "$QUERY_PATH"
+          cargo run --release --manifest-path engine/Cargo.toml -- validate "$QUERY_PATH"
       - name: Upload partition manifest
         uses: actions/upload-artifact@v4
         with:
