@@ -16,6 +16,7 @@ Pinned Sunrise source used for the first calibration workflow:
 - Responsive React + TypeScript search workspace.
 - Biome and structure condition builder with include/exclude, distance and count.
 - Signed 64-bit seed inputs preserved as strings.
+- Requested candidate budget configurable from 50,000 to 10,000,000 in the query designer (planning metadata only at this stage).
 - Query JSON export and strict JSON Schema.
 - Rust CLI query validation and overflow-safe seed-range partitioning.
 - GitHub Actions Rust worker tests and Pages build.
