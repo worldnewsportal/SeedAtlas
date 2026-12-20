@@ -19,6 +19,7 @@ struct Engine { edition: String, version: String }
 struct Search {
     seed_range: SeedRange,
     spawn_radius_blocks: u32,
+    candidate_budget: usize,
     logic: String,
     parallel_worker_target: usize,
 }
@@ -64,6 +65,7 @@ fn validate(q: &Query) -> Result<(i64, i64, usize), String> {
     }
     if !matches!(q.search.logic.as_str(), "AND" | "OR") { return Err("search.logic must be AND or OR".into()); }
     if q.search.spawn_radius_blocks > 30_000 { return Err("spawnRadiusBlocks cannot exceed 30000 in this schema".into()); }
+    if !(50_000..=10_000_000).contains(&q.search.candidate_budget) { return Err("candidateBudget must be between 50000 and 10000000".into()); }
     if !(1..=16).contains(&q.search.parallel_worker_target) { return Err("parallelWorkerTarget must be between 1 and 16".into()); }
     if q.rules.is_empty() { return Err("At least one rule is required".into()); }
     for (i, r) in q.rules.iter().enumerate() {
@@ -109,10 +111,10 @@ fn run() -> Result<(), String> {
     let output = Path::new("seedatlas-shards.json");
     fs::write(output, serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Cannot write manifest: {e}"))?;
-    println!("Validated query: {} rules, {} seeds, {} shard(s).", q.rules.len(), total, manifest.actual_shards);
+    println!("Validated query: {} rules, {} seeds in range, requested candidate budget {}, {} shard(s).", q.rules.len(), total, q.search.candidate_budget, manifest.actual_shards);
     println!("Edition target: {} {}", q.engine.edition, q.engine.version);
     println!("Status: {}. Shard manifest written to {}.", q.status, output.display());
-    println!("IMPORTANT: partitioning only; no world generation or seed matching was executed.");
+    println!("IMPORTANT: planning only; candidateBudget is metadata. No world generation or seed matching was executed.");
     Ok(())
 }
 fn main() {
