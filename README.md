@@ -36,7 +36,7 @@ Do not treat the benchmark's chunks/second as seeds/second. A seed-search throug
 4. Wait for the workflow and download the `seedatlas-sunrise-benchmark` artifact.
 5. Read `seedatlas-sunrise-benchmark.log` for the actual chunks/second and per-stage timings.
 
-The workflow uses GitHub-hosted standard runners. A job is limited to six hours; public repositories have free standard-runner usage under GitHub's current policy. Queueing, fair-use controls and runner availability still apply.
+The workflow uses GitHub-hosted standard runners. The Free plan currently allows up to 20 concurrent standard jobs; each standard Ubuntu runner has 4 vCPUs and 16 GB RAM, and each job is limited to six hours. Standard runner usage is free and unlimited for public repositories, subject to GitHub's fair-use policy and runner availability. The search planner allows up to 20 target workers to match that concurrency ceiling.
 
 ## Query worker (planning only)
 
