@@ -1,31 +1,38 @@
-# Edition compatibility policy
+# Java 26.3 and Sunrise compatibility
 
-## What “same seed” means
+## Correct project identity
 
-A numeric seed is only an input. Exact world equivalence requires the same versioned world-generation behavior, registries, world preset, enabled data packs, structure settings, dimension settings, and generation algorithms. A matching seed string alone is not proof.
+The target Rust implementation is [sunrise-org/sunrise](https://github.com/sunrise-org/sunrise): Minecraft Java Edition rewritten in Rust. It is not the unrelated `calebtrueman/minecraft-rust-edition` repository.
 
-## Verified facts as of 2026-12-20
+## What Sunrise documents
 
-- The selected Minecraft: Rust Edition repository is an unofficial Rust implementation/fork of Horizon. Its README says it is work in progress and not a finished Java Edition replacement.
-- Its parity document targets Java Edition 26.3 and explicitly says one-to-one parity has not been reached. It reports working vanilla-like terrain generation, but also lists complete terrain integration, biome placement, and structure placement parity as incomplete/pending.
-- `chunker-worldgen` 0.2.1 is a separate Rust library, not the Rust Edition game's engine. Its published documentation says it supports Java 26.3 and compares generation steps against the original Java server. It must not be represented as proof that Rust Edition uses the same implementation.
+The Sunrise repository pins Minecraft **26.3** in `research-lock.json`. Its world-generation documentation describes ports of the vanilla 26.3 generation stages and differential harnesses against vanilla.
 
-## SeedAtlas decision
+The current Sunrise documentation reports:
+- In its world comparison, spawn coordinates, biome cells and structure starts matched for the tested seeds.
+- In a 372-chunk full-generation test for seed 12345, four chunks differed (three blocks and one block entity).
+- The world comparison explains that decoration can depend on chunk scheduling/order, and that trees/features may differ between runs, including vanilla-versus-vanilla comparisons.
+- A 13×13 decorated-region parity suite reports 3,549 chunks across 21 sites with zero differences for that test corpus.
 
-- The initial reference target is Minecraft Java 26.3.
-- Rust Edition is shown as a separate target with an explicit **parity not certified** state.
-- A seed found by the Java reference engine may be labelled **Java 26.3 verified** only after the matching engine tests pass.
-- It must not be labelled **Rust Edition verified** until the same seed and matched settings are checked against Rust Edition's own world output.
-- “Exact same world” requires differential comparison of generated chunk data, including biome palettes, block states, structure starts/pieces and relevant chunk metadata across a defined coordinate corpus. A terrain screenshot or a successful world launch is insufficient.
-- Data packs and non-default world presets must be part of the query fingerprint. Unsupported configurations must fail closed rather than silently fall back.
+These are strong compatibility results, but **not proof of universal, block-for-block identity for every possible seed, chunk, dimension, data pack and configuration**.
 
-## Version gate
+## SeedAtlas policy
 
-The first milestone pins both selectors to the shared documented target, 26.3. Other versions remain disabled until the reference engine and Rust Edition both have explicit version-specific tests.
+- Pin the exact Sunrise commit and Minecraft version used by each scan.
+- Record dimension, world preset, enabled data packs and relevant generator settings in the query fingerprint.
+- Label a candidate `Sunrise 26.3 generated` only after the Sunrise engine actually generated and evaluated it.
+- Label biome/structure claims only for the tested coordinate range and the relevant engine tests.
+- Never label all blocks as universally identical to Java unless a corresponding differential test proves that scope.
+- Keep decoration-sensitive results distinct from terrain, biome and structure-start results.
+
+## Resource preparation
+
+Sunrise provides `sunrise-prepare --server`, which downloads Mojang's pinned 26.3 server jar (SHA-1 checked) and prepares a server resource profile. SeedAtlas's calibration workflow uses this official preparer and the resulting resources; it does not bundle Minecraft assets in the website.
 
 ## Sources
 
-- https://github.com/calebtrueman/minecraft-rust-edition
-- https://github.com/calebtrueman/minecraft-rust-edition/blob/main/docs/rust-parity.md
-- https://github.com/mochensky/chunker-worldgen
-- https://docs.rs/chunker-worldgen/0.2.1/chunker_worldgen/
+- https://github.com/sunrise-org/sunrise
+- https://github.com/sunrise-org/sunrise/blob/main/research-lock.json
+- https://github.com/sunrise-org/sunrise/blob/main/docs/world-generation.md
+- https://github.com/sunrise-org/sunrise/blob/main/docs/parity/world-compare.md
+- https://github.com/sunrise-org/sunrise/blob/main/crates/sunrise-world/examples/chunkgen_bench.rs
