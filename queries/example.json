@@ -2,16 +2,35 @@
   "schemaVersion": 1,
   "project": "SeedAtlas",
   "profile": "Java 26.3 example",
-  "engine": { "edition": "java", "version": "26.3" },
+  "engine": {
+    "edition": "java",
+    "version": "26.3"
+  },
   "search": {
-    "seedRange": { "from": "-9223372036854775808", "to": "9223372036854775807" },
+    "seedRange": {
+      "from": "-9223372036854775808",
+      "to": "9223372036854775807"
+    },
     "spawnRadiusBlocks": 0,
     "logic": "AND",
-    "parallelWorkerTarget": 4
+    "parallelWorkerTarget": 4,
+    "candidateBudget": 50000
   },
   "rules": [
-    { "type": "biome", "name": "minecraft:cherry_grove", "mode": "include", "maxDistanceBlocks": 2500, "minCount": 1 },
-    { "type": "structure", "name": "minecraft:village", "mode": "include", "maxDistanceBlocks": 1500, "minCount": 1 }
+    {
+      "type": "biome",
+      "name": "minecraft:cherry_grove",
+      "mode": "include",
+      "maxDistanceBlocks": 2500,
+      "minCount": 1
+    },
+    {
+      "type": "structure",
+      "name": "minecraft:village",
+      "mode": "include",
+      "maxDistanceBlocks": 1500,
+      "minCount": 1
+    }
   ],
   "status": "query-specification-only"
 }
