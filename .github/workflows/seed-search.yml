@@ -1,0 +1,169 @@
+name: SeedAtlas · Seed search (Sunrise 26.3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      query_path:
+        description: Repository path to an exported SeedAtlas JSON query
+        required: true
+        default: queries/example.json
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seedatlas-seed-search
+  cancel-in-progress: false
+
+env:
+  SUNRISE_REV: 206002f75491e35945f17d62335632c81f4a8c73
+
+jobs:
+  plan:
+    name: Validate query and plan shards
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      query_path: ${{ steps.plan.outputs.query_path }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: plan
+        env:
+          QUERY_PATH: ${{ inputs.query_path }}
+        run: |
+          case "$QUERY_PATH" in
+            queries/*.json) ;;
+            *) echo "Query must be a JSON file inside queries/" >&2; exit 2 ;;
+          esac
+          test -f "$QUERY_PATH"
+          cargo run --release --manifest-path engine/Cargo.toml -- validate "$QUERY_PATH"
+          SHARD_COUNT=$(python3 -c "import json;print(max(1,min(20,int(json.load(open('$QUERY_PATH'))['search']['parallelWorkerTarget']))))")
+          echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
+          echo "shards=$(python3 -c "import json;print(json.dumps(list(range(1,$SHARD_COUNT+1))))")" >> "$GITHUB_OUTPUT"
+          echo "query_path=$QUERY_PATH" >> "$GITHUB_OUTPUT"
+
+  scan:
+    name: Scan shard ${{ matrix.shard }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout pinned Sunrise engine
+        uses: actions/checkout@v4
+        with:
+          repository: sunrise-org/sunrise
+          ref: ${{ env.SUNRISE_REV }}
+          path: .deps/sunrise
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Java 25 for Sunrise resource preparation
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Restore prepared Sunrise 26.3 resources
+        id: resources
+        uses: actions/cache@v4
+        with:
+          path: .local/seedatlas-resources
+          key: sunrise-26.3-resources-${{ env.SUNRISE_REV }}-v1
+      - name: Prepare official Minecraft 26.3 server resources
+        if: steps.resources.outputs.cache-hit != 'true'
+        working-directory: .deps/sunrise
+        run: |
+          cargo run --locked --release -p sunrise-prepare -- \
+            --server --root "$PWD" \
+            --output "$GITHUB_WORKSPACE/.local/seedatlas-resources"
+      - name: Run real seed scan
+        env:
+          QUERY_PATH: ${{ needs.plan.outputs.query_path }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ needs.plan.outputs.shard_count }}
+        run: |
+          set -o pipefail
+          cargo run --release --manifest-path engine/Cargo.toml -- scan \
+            --query "$QUERY_PATH" \
+            --resources .local/seedatlas-resources \
+            --shard "$SHARD" \
+            --shards "$SHARDS" \
+            --threads 4 \
+            --out "seedatlas-matches-shard-$SHARD.json" 2>&1 | tee "scan-shard-$SHARD.log"
+      - name: Upload shard results
+        uses: actions/upload-artifact@v4
+        with:
+          name: seedatlas-matches-shard-${{ matrix.shard }}
+          path: |
+            seedatlas-matches-shard-${{ matrix.shard }}.json
+            scan-shard-${{ matrix.shard }}.log
+          if-no-files-found: error
+          retention-days: 30
+
+  merge:
+    name: Merge shard results
+    needs: [plan, scan]
+    if: ${{ always() && needs.plan.result == 'success' && needs.scan.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: seedatlas-matches-shard-*
+          merge-multiple: true
+          path: shards
+      - name: Merge shard reports
+        env:
+          QUERY_PATH: ${{ needs.plan.outputs.query_path }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os
+          reports = []
+          for path in sorted(glob.glob("shards/seedatlas-matches-shard-*.json")):
+              with open(path) as f:
+                  reports.append(json.load(f))
+          if not reports:
+              raise SystemExit("no shard reports found")
+          first = reports[0]
+          matches = []
+          for report in reports:
+              matches.extend(report.get("matches", []))
+          merged = {
+              "schemaVersion": 1,
+              "project": "SeedAtlas",
+              "engine": first.get("engine"),
+              "queryPath": os.environ["QUERY_PATH"],
+              "shards": [{"index": r["shard"]["index"], "total": r["shard"]["total"],
+                          "seedsScanned": r["seedsScanned"], "matchCount": r["matchCount"],
+                          "wallSeconds": r["wallSeconds"]} for r in reports],
+              "seedsScanned": sum(r["seedsScanned"] for r in reports),
+              "matchCount": len(matches),
+              "matches": matches,
+          }
+          with open("seedatlas-matches.json", "w") as f:
+              json.dump(merged, f, indent=2)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a") as f:
+                  f.write("# SeedAtlas seed search\n\n")
+                  f.write("- Query: `%s`\n" % merged["queryPath"])
+                  f.write("- Seeds scanned: **%d**\n" % merged["seedsScanned"])
+                  f.write("- Matches: **%d**\n\n" % merged["matchCount"])
+                  for m in matches[:100]:
+                      rules = ", ".join("%s:%s" % (r["type"], r["name"]) for r in m["rules"])
+                      f.write("- Seed `%s` - spawn %s, %s - %s\n" % (m["seed"], m["spawn"][0], m["spawn"][1], rules))
+          print("merged %d scanned seeds, %d matches" % (merged["seedsScanned"], merged["matchCount"]))
+          PY
+      - name: Upload merged results
+        uses: actions/upload-artifact@v4
+        with:
+          name: seedatlas-matches
+          path: seedatlas-matches.json
+          if-no-files-found: error
+          retention-days: 90

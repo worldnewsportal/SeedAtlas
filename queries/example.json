@@ -1,20 +1,21 @@
 {
   "schemaVersion": 1,
   "project": "SeedAtlas",
-  "profile": "Java 26.3 example",
+  "profile": "Java 26.3 cherry grove village start",
   "engine": {
     "edition": "java",
     "version": "26.3"
   },
   "search": {
     "seedRange": {
-      "from": "-9223372036854775808",
-      "to": "9223372036854775807"
+      "from": "50000",
+      "to": "10000000"
     },
     "spawnRadiusBlocks": 0,
     "logic": "AND",
     "parallelWorkerTarget": 4,
-    "candidateBudget": 50000
+    "candidateBudget": 100000,
+    "biomeSampleStepBlocks": 0
   },
   "rules": [
     {
@@ -32,5 +33,5 @@
       "minCount": 1
     }
   ],
-  "status": "query-specification-only"
+  "status": "seed-search"
 }

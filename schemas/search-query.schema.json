@@ -75,7 +75,8 @@
         "spawnRadiusBlocks": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 30000
+          "maximum": 30000,
+          "description": "When above 0, reject seeds whose real world spawn lies farther than this from the world origin."
         },
         "logic": {
           "enum": [
@@ -86,13 +87,20 @@
         "parallelWorkerTarget": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 20
+          "maximum": 20,
+          "description": "Number of parallel GitHub Actions scan jobs; each runs 4 scanner threads."
         },
         "candidateBudget": {
           "type": "integer",
           "minimum": 50000,
           "maximum": 10000000,
-          "description": "Requested number of candidate seeds to inspect; planning metadata only until the scanner milestone is enabled."
+          "description": "Exact number of candidate seeds the search inspects, starting at seedRange.from, split across the scan shards."
+        },
+        "biomeSampleStepBlocks": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 4096,
+          "description": "Optional fixed spacing in blocks between biome sample columns. 0 or omitted picks an adaptive spacing from each rule's distance."
         }
       }
     },
@@ -118,7 +126,8 @@
           },
           "name": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Registry identifier such as minecraft:cherry_grove or minecraft:village; short display names are normalized by the scanner."
           },
           "mode": {
             "enum": [
@@ -139,7 +148,10 @@
       }
     },
     "status": {
-      "const": "query-specification-only"
+      "enum": [
+        "query-specification-only",
+        "seed-search"
+      ]
     }
   }
 }
