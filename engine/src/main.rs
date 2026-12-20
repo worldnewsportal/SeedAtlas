@@ -67,7 +67,7 @@ fn validate(q: &Query) -> Result<(i64, i64, usize), String> {
     if !matches!(q.search.logic.as_str(), "AND" | "OR") { return Err("search.logic must be AND or OR".into()); }
     if q.search.spawn_radius_blocks > 30_000 { return Err("spawnRadiusBlocks cannot exceed 30000 in this schema".into()); }
     if !(50_000..=10_000_000).contains(&q.search.candidate_budget) { return Err("candidateBudget must be between 50000 and 10000000".into()); }
-    if !(1..=16).contains(&q.search.parallel_worker_target) { return Err("parallelWorkerTarget must be between 1 and 16".into()); }
+    if !(1..=20).contains(&q.search.parallel_worker_target) { return Err("parallelWorkerTarget must be between 1 and 20".into()); }
     if q.rules.is_empty() { return Err("At least one rule is required".into()); }
     for (i, r) in q.rules.iter().enumerate() {
         if !matches!(r.kind.as_str(), "biome" | "structure") { return Err(format!("rules[{i}].type must be biome or structure")); }
